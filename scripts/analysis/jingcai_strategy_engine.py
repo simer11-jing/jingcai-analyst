@@ -46,8 +46,21 @@ class StrategyEngine:
         except:
             self.score_predictor = None
     
+    def _load_dynamic_conf(self):
+        """加载动态校准的联赛置信度（已被闭环管线调整过的）"""
+        conf_path = Path('/home/jinghao/.openclaw/workspace/self-improving/jingcai/league_confidence.json')
+        if conf_path.exists():
+            try:
+                with open(conf_path) as f:
+                    return json.load(f)
+            except:
+                pass
+        return {}
+
     def _build_strategies(self):
-        """构建策略规则"""
+        """构建策略规则（优先使用动态校准数据）"""
+        dynamic_conf = self._load_dynamic_conf()
+
         # 赔率区间策略
         self.ODDS_STRATEGY = {
             'safe': {'max': 1.35, 'label': '🟢稳胆', 'win_rate': 0.75},
@@ -56,20 +69,17 @@ class StrategyEngine:
             'cold': {'max': 100, 'label': '🔴冷门区', 'win_rate': 0.35}
         }
         
-        # 联赛优先级
+        # 联赛优先级（基础值，会被 league_confidence.json 动态覆盖）
         self.LEAGUE_PRIORITY = {
-            # 高价值联赛
             '英超': {'score': 100, 'tag': '✅推荐', 'note': '主场稳定'},
             '德甲': {'score': 85, 'tag': '✅推荐', 'note': '主场强势'},
             '挪超': {'score': 100, 'tag': '✅推荐', 'note': '数据准确'},
             '瑞超': {'score': 100, 'tag': '✅推荐', 'note': '数据准确'},
             '荷兰杯': {'score': 100, 'tag': '✅推荐', 'note': '数据准确'},
             '英冠': {'score': 100, 'tag': '✅推荐', 'note': '主场强势'},
-            # 中性联赛
             '意甲': {'score': 60, 'tag': '⚠️注意', 'note': '平局多'},
             'K联赛': {'score': 60, 'tag': '⚠️注意', 'note': '平局多'},
             '西甲': {'score': 55, 'tag': '⚠️注意', 'note': '客场差'},
-            # 风险联赛
             '法甲': {'score': 30, 'tag': '❌避开', 'note': '冷门多'},
             '葡超': {'score': 30, 'tag': '❌避开', 'note': '冷门多'},
             '美职': {'score': 30, 'tag': '❌避开', 'note': '准确率低'},
@@ -80,6 +90,25 @@ class StrategyEngine:
             '芬兰超': {'score': 20, 'tag': '❌避开', 'note': '数据不足'},
             '解放者杯': {'score': 20, 'tag': '❌避开', 'note': '外战因素'},
         }
+        # 动态覆盖：用校准后的 base 值调整 score
+        if dynamic_conf:
+            for league, dc in dynamic_conf.items():
+                if league in self.LEAGUE_PRIORITY and 'base' in dc:
+                    dynamic_score = int(dc['base'] * 100)
+                    old_score = self.LEAGUE_PRIORITY[league]['score']
+                    # 只在动态分数比原始高时更新（数据驱动的乐观调整）
+                    self.LEAGUE_PRIORITY[league]['score'] = max(old_score, dynamic_score)
+                    self.LEAGUE_PRIORITY[league]['safeOdds'] = dc.get('safeOdds', 1.35)
+                    self.LEAGUE_PRIORITY[league]['note'] += f' [auto: base={dc["base"]:.2f}]'
+                elif 'base' in dc:
+                    # 新增联赛
+                    tag = '✅推荐' if dc['base'] > 0.90 else '⚠️注意' if dc['base'] > 0.80 else '❌避开'
+                    self.LEAGUE_PRIORITY[league] = {
+                        'score': int(dc['base'] * 100),
+                        'tag': tag,
+                        'note': f'自动校准 base={dc["base"]:.2f}',
+                        'safeOdds': dc.get('safeOdds', 1.35)
+                    }
         
         # 玩法推荐
         self.PLAY_STRATEGY = {
